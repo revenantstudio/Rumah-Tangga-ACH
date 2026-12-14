@@ -67,7 +67,7 @@ canvas{max-width:100%}.ch{position:relative;height:300px}
 <script>
 (function(){
 try{localStorage.setItem('rt_token','demo')}catch(e){}
-window.CONFIG={API_URL:'https://script.google.com/demo',APP_NAME:'Keuangan RT ACH'};
+window.CONFIG={API_URL:'https://script.google.com/macros/s/AKfycbz7MgPyiYWodZ1CCpM1k_52Qn1Wisjx3JyfPQVcQu9dXMuZAK9E1WzT08V-aTYDpeOT/exec',APP_NAME:'Keuangan RT ACH'};
 const role=/member/.test(window.name)?'member':'admin';
 const names=['Sena','Syarif','Adit','Dave','Dimas','Lutfi','Aza','Hadi','Eka','Sigli','Kelvin','OM Reza','Samsul','Faisal','Lugar','Rafi'];
 const members=[{id:'m0',name:'Admin',role:'admin',active:true,has_pin:true}].concat(names.map((n,i)=>({id:'m'+(i+1),name:n,role:'member',active:true,has_pin:i<9||i==15})));
