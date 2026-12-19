@@ -260,11 +260,28 @@ ACT.delTx = guard(async el => {
 });
 
 /* ---------- Cek kas ---------- */
+const kasStatus = d => d === 0 ? { t: 'Kas Sesuai', c: 'Lunas', m: 'Uang fisik sama dengan uang terdata.' } : d > 0 ? { t: 'Uang fisik lebih banyak', c: 'Sebagian', m: 'Uang fisik lebih banyak ' + rp(d) + ' daripada uang terdata.' } : { t: 'Uang fisik lebih sedikit', c: 'Terlambat', m: 'Uang fisik lebih sedikit ' + rp(-d) + ' daripada uang terdata.' };
+function updateKasDiff() {
+  const el = $('#kasdiff'), inp = $('[data-kasactual]'); if (!el || !S.kasBal) return;
+  if (!inp || inp.value === '') { el.innerHTML = '<span class="mut">Masukkan jumlah uang yang ada untuk melihat selisih.</span>'; return; }
+  const d = num(inp.value) - S.kasBal.balance, st = kasStatus(d);
+  el.innerHTML = `<div class="kasdiff"><span class="tag ${st.c}">${st.t}</span><b class="${d < 0 ? 'neg' : d > 0 ? 'pos' : ''}">Selisih ${d > 0 ? '+' : ''}${rp(d)}</b><span class="mut">${st.m}</span></div>`;
+}
 PAGES.cekkas = async () => {
-  const rows = await api('kas_list');
-  view(head('Cek Kas') + `<div class="card"><p class="mut" style="margin-top:0">Bandingkan uang yang benar-benar ada dengan saldo yang tercatat di sistem pada tanggal tersebut.</p><form class="form" data-form="kas"><label>Tanggal hitung<input type="date" name="date" value="${TODAY}" required></label>${money('actual', 0, 'Uang yang ada saat ini (Rp)')}<label class="full">Catatan<input name="note" maxlength="300"></label><div class="full"><button class="btn pri" type="submit">Hitung & simpan</button></div></form></div><div class="card"><h2>Riwayat pengecekan</h2>${table([{ h: 'Tanggal', f: r => fd(r.date) }, { h: 'Uang yang ada', n: 1, f: r => rp(r.actual) }, { h: 'Saldo tercatat', n: 1, f: r => rp(r.recorded) }, { h: 'Selisih', n: 1, f: r => `<span class="${r.diff < 0 ? 'neg' : r.diff > 0 ? 'pos' : ''}">${rp(r.diff)}</span>` }, { h: 'Catatan', f: r => esc(r.note) }, { h: '', f: r => `<button class="btn sm danger" data-act="kasDel" data-id="${r.id}">Hapus</button>` }], rows)}</div>`);
+  const [bal, rows] = await Promise.all([api('kas_balance'), api('kas_list')]); S.kasBal = bal;
+  view(head('Cek Kas', '<button class="btn" data-act="kasReload">↻ Muat ulang saldo</button>') +
+    `<div class="card"><h2>1. Uang Terdata <span class="mut" style="font-weight:500">per ${fd(bal.date)}</span></h2><div class="eq">${stat('Saldo awal ' + BULAN[+bal.month.slice(5) - 1], rp(bal.opening), '', `<small>${bal.opening_manual ? 'diisi manual' : 'otomatis dari bulan lalu'}</small>`)}<i>+</i>${stat('Pemasukan', rp(bal.income), 'in')}<i>−</i>${stat('Pengeluaran', rp(bal.expense), 'out')}<i>=</i>${stat('Uang Terdata', rp(bal.balance), 'total')}</div><p class="mut" style="margin:0">Dihitung langsung dari transaksi di Google Sheets (pemasukan, pengeluaran, dan pembayaran iuran). Transaksi yang dihapus tidak ikut dihitung.</p></div>` +
+    `<div class="card"><h2>2. Uang yang Ada</h2><form class="form" data-form="kas"><label>Uang fisik yang sedang dipegang bendahara (Rp)<input name="actual" data-money data-kasactual inputmode="numeric" autocomplete="off" placeholder="mis. 2.350.000" required></label><label>Catatan (opsional)<input name="note" maxlength="300"></label><div class="full" id="kasdiff" aria-live="polite"></div><div class="full"><button class="btn pri" type="submit">Simpan Pengecekan</button></div></form></div>` +
+    `<div class="card"><h2>Riwayat pengecekan</h2>${table([{ h: 'Tanggal & waktu', f: r => fd(r.date) + ((r.time || '').match(/\d{2}:\d{2}/) ? ' ' + r.time.match(/\d{2}:\d{2}/)[0] : '') }, { h: 'Uang terdata', n: 1, f: r => rp(r.recorded) }, { h: 'Uang yang ada', n: 1, f: r => rp(r.actual) }, { h: 'Selisih', n: 1, f: r => `<span class="${r.diff < 0 ? 'neg' : r.diff > 0 ? 'pos' : ''}">${r.diff > 0 ? '+' : ''}${rp(r.diff)}</span>` }, { h: 'Status', f: r => { const k = kasStatus(r.diff); return `<span class="tag ${k.c}">${k.t}</span>`; } }, { h: 'Dicek oleh', f: r => esc(r.by) }, { h: 'Catatan', f: r => esc(r.note) }, { h: '', f: r => `<button class="btn sm danger noprint" data-act="kasDel" data-id="${r.id}">Hapus</button>` }], rows)}</div>`);
+  updateKasDiff();
 };
-FORMS.kas = async f => { const v = Object.fromEntries(new FormData(f)), r = await api('kas_add', { date: v.date, actual: num(v.actual), note: v.note }); toast(`Selisih ${rp(r.diff)} (tercatat ${rp(r.recorded)})`, r.diff === 0 ? 'ok' : ''); render(); };
+FORMS.kas = async f => {
+  const v = Object.fromEntries(new FormData(f)), actual = num(v.actual), b = S.kasBal, d = actual - b.balance, st = kasStatus(d);
+  if (!await confirmBox(`Simpan pengecekan kas ini?\n\nUang Terdata: ${rp(b.balance)}\nUang yang Ada: ${rp(actual)}\nSelisih: ${d > 0 ? '+' : ''}${rp(d)} (${st.t})`, 'Ya, simpan')) return;
+  try { const r = await api('kas_add', { actual, note: v.note, expected: b.balance }); toast('Pengecekan tersimpan: ' + kasStatus(r.diff).t, r.diff === 0 ? 'ok' : ''); render(); }
+  catch (e) { if (/berubah/.test(e.message)) render(); throw e; }
+};
+ACT.kasReload = () => render();
 ACT.kasDel = guard(async el => { if (await confirmBox('Hapus catatan cek kas ini?')) { await api('kas_delete', { id: el.dataset.id }); render(); } });
 
 /* ---------- Iuran ---------- */
@@ -347,52 +364,60 @@ ACT.exportAll = guard(async el => {
 });
 
 /* ---------- Scan Struk / Invoice ---------- */
-const SC = { receipt: null, url: '' };
-const pasteBox = `<details style="margin-top:14px"><summary class="link">Punya hasil dari chat AI? Tempel di sini</summary><textarea id="pastejson" rows="5" placeholder="Tempel hasil JSON dari chat AI (lihat Panduan Membaca Bukti Transaksi)" style="margin-top:8px"></textarea><button type="button" class="btn sm" data-act="pasteApply" style="margin-top:8px">Isi form dari hasil ini</button></details>`;
+const SC = { file: null, receipt: null, url: '', pdf: false, busy: false, items: [], dup: false };
+const okType = f => /^(image\/(jpeg|png)|application\/pdf)$/.test(f.type) || /\.(jpe?g|png|pdf)$/i.test(f.name || '');
+const fsize = n => n > 1e6 ? (n / 1e6).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
+function resetScan() { if (SC.url) URL.revokeObjectURL(SC.url); Object.assign(SC, { file: null, receipt: null, url: '', pdf: false, busy: false, items: [], dup: false }); }
 PAGES.scan = async () => {
-  SC.receipt = null; if (SC.url) URL.revokeObjectURL(SC.url); SC.url = '';
-  view(head('Scan Struk / Invoice') + `<div class="card"><p class="mut" style="margin-top:0">Foto struk belanja, invoice, atau bukti transfer. ${S.ai ? 'Isian terisi otomatis, lalu Anda periksa dan simpan.' : 'Pembacaan otomatis belum aktif (admin: menu Keuangan RT → 4 di Google Sheet). Anda tetap bisa melampirkan foto dan mengisi manual, atau menempel hasil dari chat AI.'}</p><div class="row"><label class="btn pri">📷 Ambil foto<input type="file" accept="image/*" capture="environment" data-scanpage hidden></label><label class="btn">🖼️ Pilih foto / PDF<input type="file" accept="image/*,application/pdf" data-scanpage hidden></label></div></div><div id="scanout"></div>`);
+  resetScan(); const adm = S.me.role === 'admin';
+  view(head('Scan Struk / Invoice') +
+    (S.ai ? '' : `<div class="card notice"><b>Pembacaan otomatis belum diaktifkan.</b> ${adm ? 'Pasang API key di <a href="#/akun">Pengaturan Akun → Pembacaan Struk Otomatis</a>.' : 'Minta admin mengaktifkannya di Pengaturan Akun.'} Sementara itu Anda bisa <a href="#/pengeluaran">mengisi pengeluaran secara manual</a>.</div>`) +
+    `<div class="card"><h2>1. Upload struk / invoice</h2><div class="row"><label class="btn pri">⬆️ Upload Struk / Invoice<input type="file" accept="image/jpeg,image/png,application/pdf,.jpg,.jpeg,.png,.pdf" data-scanpage hidden></label><label class="btn">📷 Ambil foto dengan kamera<input type="file" accept="image/*" capture="environment" data-scanpage hidden></label></div><p class="mut" style="margin:10px 0 0;font-size:.88rem">Format: JPG, JPEG, PNG, atau PDF (PDF maks. 2 MB). Bukti transfer juga bisa dibaca.</p><div id="scanprev"></div></div><div id="scanout"></div>`);
 };
 const fileChosen = guard(async el => {
   const file = el.files[0]; if (!file) return;
-  if (SC.url) URL.revokeObjectURL(SC.url);
-  SC.url = file.type.startsWith('image/') ? URL.createObjectURL(file) : '';
-  $('#scanout').innerHTML = `<div class="card scanprev">${SC.url ? `<img src="${SC.url}" alt="Foto bukti">` : '<p>📄 ' + esc(file.name) + '</p>'}<p class="mut" id="scanst" aria-live="polite">${S.ai ? '⏳ Membaca bukti…' : ''}</p></div><div id="scanform"></div>`;
-  SC.receipt = await toReceipt(file); el.value = '';
-  if (!S.ai) return showResult({ type: 'unknown', warnings: [] });
-  try { showResult(await api('receipt_scan', { receipt: SC.receipt })); }
-  catch (e) { $('#scanst').textContent = '⚠ ' + e.message + ' Silakan isi manual.'; showResult({ type: 'unknown', warnings: [] }); }
+  el.value = '';
+  if (!okType(file)) throw new Error('Format file tidak didukung. Gunakan JPG, JPEG, PNG, atau PDF.');
+  resetScan(); SC.file = file; SC.pdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+  SC.url = URL.createObjectURL(file); $('#scanout').innerHTML = '';
+  $('#scanprev').innerHTML = '<p class="mut">⏳ Menyiapkan dokumen…</p>';
+  try { SC.receipt = await toReceipt(file); } catch (e) { SC.file = null; $('#scanprev').innerHTML = ''; throw e; }
+  $('#scanprev').innerHTML = `<div class="scanprev">${SC.pdf ? `<object data="${SC.url}" type="application/pdf" class="pdfprev"><a href="${SC.url}" target="_blank" rel="noopener">📄 Buka PDF untuk melihat isinya</a></object>` : `<img src="${SC.url}" alt="Pratinjau dokumen">`}<div class="mut" style="margin:6px 0">${esc(file.name || 'foto')} · ${fsize(file.size)}</div><div class="row"><button class="btn pri" data-act="scanRead" id="scanbtn" ${S.ai ? '' : 'disabled'}>🔍 Baca Struk Otomatis</button>${S.ai ? '' : '<button class="btn" data-act="scanManual">Isi manual (dokumen dilampirkan)</button>'}<button class="btn" data-act="scanReset">Ganti file</button></div><p class="mut" id="scanst" aria-live="polite" style="margin:8px 0 0"></p></div>`;
 });
+ACT.scanRead = async () => {
+  if (SC.busy || !SC.receipt) return; SC.busy = true;
+  const btn = $('#scanbtn'), st = $('#scanst'); btn.disabled = true; $('#scanout').innerHTML = '';
+  st.innerHTML = '<span class="spin"></span> Mengirim ke server dan membaca dokumen… (sekitar 3–15 detik)';
+  try { const r = await api('receipt_scan', { receipt: SC.receipt }); st.textContent = '✔ Selesai dibaca. Periksa hasilnya di bawah.'; showResult(r); }
+  catch (e) { st.textContent = '⚠ ' + e.message; toast(e.message, 'err'); btn.disabled = false; }
+  finally { SC.busy = false; }
+};
+ACT.scanManual = () => showResult({ type: 'unknown', warnings: [], items: [] });
+ACT.scanReset = () => render();
+const lab = (t, ok) => `${t} ${ok ? '<span class="auto">✓ otomatis</span>' : '<span class="chk">⚠ periksa</span>'}`;
 function showResult(r) {
   const adm = S.me.role === 'admin', type = r.type === 'in' && adm ? 'in' : 'out', warn = (r.warnings || []).slice();
+  SC.items = r.items || []; SC.dup = !!r.duplicate;
   if (r.type === 'in' && !adm) warn.push('Bukti ini sepertinya uang MASUK. Hanya admin yang dapat mencatat pemasukan.');
   const conf = r.confidence ? `<span class="tag ${{ tinggi: 'Lunas', sedang: 'Sebagian', rendah: 'Terlambat' }[r.confidence]}">Keyakinan ${esc(r.confidence)}</span>` : '';
-  const st = $('#scanst'); if (st && S.ai && r.amount) st.textContent = '✔ Terbaca. Periksa dulu sebelum menyimpan.';
-  $('#scanform').innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Hasil bacaan</h2>${conf}</div>${warn.length ? `<ul class="warnlist">${warn.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}<form class="form" data-form="scansave" style="margin-top:14px">${adm ? `<label class="full">Jenis<select name="type" data-scantype>${opts([['out', 'Pengeluaran'], ['in', 'Pemasukan']], type)}</select></label>` : '<input type="hidden" name="type" value="out">'}<label>Tanggal<input type="date" name="date" value="${esc(r.date || TODAY)}" required></label>${money('amount', r.amount || '', 'Nominal (Rp)')}<label class="out-only">Digunakan oleh<select name="member_id">${memberOpts(r.member_id || S.me.id)}</select></label><label class="out-only">Kategori<select name="category" required><option value="">Pilih kategori…</option>${catOpts(r.category)}</select></label><label class="full">Deskripsi / sumber<input name="description" maxlength="200" required value="${esc(r.description || '')}"></label><label class="full">Keterangan<textarea name="note" rows="2" maxlength="500">${esc(r.note || '')}</textarea></label><div class="full row end"><button type="button" class="btn" data-act="scanReset">Batal</button><button class="btn pri" type="submit">Simpan</button></div></form>${S.ai ? '' : pasteBox}</div>`;
-  toggleScanType();
+  const items = SC.items.length ? `<div class="full"><b>Rincian barang terbaca (${SC.items.length})</b>${table([{ h: 'Barang', f: x => esc(x.name) }, { h: 'Jml', n: 1, f: x => x.qty }, { h: 'Harga', n: 1, f: x => x.price ? rp(x.price) : '-' }], SC.items)}<label class="row" style="font-weight:500;margin-top:8px"><input type="checkbox" name="with_items" style="width:auto;min-height:0"> Tambahkan rincian barang ke Keterangan</label></div>` : '';
+  const f = (name, ok) => ok ? '' : ' needs';
+  $('#scanout').innerHTML = `<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">2. Periksa hasil bacaan</h2>${conf}</div>${r.merchant ? `<p class="mut" style="margin:6px 0 0">Toko / pihak terbaca: <b>${esc(r.merchant)}</b></p>` : ''}${warn.length ? `<ul class="warnlist">${warn.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}<form class="form" data-form="scansave" style="margin-top:14px">${adm ? `<label class="full${f('t', r.type !== 'unknown')}">${lab('Jenis transaksi', r.type !== 'unknown')}<select name="type" data-scantype>${opts([['out', 'Pengeluaran'], ['in', 'Pemasukan']], type)}</select></label>` : '<input type="hidden" name="type" value="out">'}<label class="${f('d', !!r.date)}">${lab('Tanggal', !!r.date)}<input type="date" name="date" value="${esc(r.date || '')}" required></label><label class="${f('a', !!r.amount)}">${lab('Nominal (Rp)', !!r.amount)}<input name="amount" data-money inputmode="numeric" autocomplete="off" required value="${r.amount ? nf.format(r.amount) : ''}"></label><label class="out-only${f('m', !!r.member_id)}">${lab('Digunakan oleh', !!r.member_id)}<select name="member_id">${memberOpts(r.member_id || S.me.id)}</select></label><label class="out-only${f('c', !!r.category)}">${lab('Kategori', !!r.category)}<select name="category" required><option value="">Pilih kategori…</option>${catOpts(r.category)}</select></label><label class="full${f('s', !!r.description)}">${lab('Deskripsi', !!r.description)}<input name="description" maxlength="200" required value="${esc(r.description || '')}"></label><label class="full">Keterangan<textarea name="note" rows="2" maxlength="500">${esc(r.note || '')}</textarea></label>${items}<div class="full row end"><button type="button" class="btn" data-act="scanReset">Batal</button><button class="btn pri" type="submit">Simpan transaksi</button></div></form></div>`;
+  toggleScanType(); const sc = $('#scanout'); if (sc && sc.scrollIntoView) sc.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 function toggleScanType() {
   const f = $('[data-form="scansave"]'); if (!f || !f.elements) return;
   const inc = f.elements.type.value === 'in';
   f.querySelectorAll('.out-only').forEach(l => { l.style.display = inc ? 'none' : ''; }); f.elements.category.required = !inc;
 }
-function fromJson(o) {
-  const w = [], ok = /^\d{4}-\d{2}-\d{2}$/.test(o.tanggal || ''), amount = Math.round(Number(o.nominal)), nm = String(o.digunakan_oleh || '').toLowerCase();
-  const mem = S.members.find(m => m.active && m.name.toLowerCase() === nm), cat = S.cats.find(c => c.active && c.name === o.kategori);
-  if (!ok) w.push('Tanggal tidak terbaca, isi manual.'); if (!(amount > 0)) w.push('Nominal tidak terbaca, isi manual.');
-  if (o.kategori && !cat) w.push('Kategori tidak dikenali, pilih sendiri.'); if (o.catatan) w.push(String(o.catatan));
-  return { type: o.jenis === 'masuk' ? 'in' : o.jenis === 'keluar' ? 'out' : 'unknown', date: ok ? o.tanggal : '', amount: amount > 0 ? amount : '', description: String(o.deskripsi || '').slice(0, 200), category: cat ? cat.name : '', member_id: mem ? mem.id : '', note: String(o.keterangan || ''), confidence: o.keyakinan, warnings: w };
-}
-ACT.pasteApply = guard(() => {
-  const m = String($('#pastejson').value).match(/\{[\s\S]*\}/); if (!m) throw new Error('Tidak ada JSON yang bisa dibaca');
-  let o; try { o = JSON.parse(m[0]); } catch (e) { throw new Error('Format JSON tidak valid'); }
-  showResult(fromJson(o));
-});
-ACT.scanReset = () => render();
 FORMS.scansave = async f => {
   const v = Object.fromEntries(new FormData(f)), amount = num(v.amount);
-  if (v.type === 'in') await api('income_save', { date: v.date, source: v.description, amount, recipient: S.me.name, note: v.note, receipt: SC.receipt });
-  else await api('expense_add', { member_id: v.member_id, date: v.date, category: v.category, description: v.description, amount, note: v.note, receipt: SC.receipt });
+  if (SC.dup && !await confirmBox('Nomor referensi bukti ini sudah pernah dicatat. Tetap simpan sebagai transaksi baru?', 'Ya, tetap simpan')) return;
+  let note = String(v.note || '').trim();
+  if (v.with_items && SC.items.length) note = (note ? note + '\n' : '') + 'Rincian: ' + SC.items.map(x => x.name + (x.qty > 1 ? ' x' + x.qty : '') + (x.price ? ' ' + nf.format(x.price) : '')).join('; ');
+  note = note.slice(0, 500);
+  if (v.type === 'in') await api('income_save', { date: v.date, source: v.description, amount, recipient: S.me.name, note, receipt: SC.receipt });
+  else await api('expense_add', { member_id: v.member_id, date: v.date, category: v.category, description: v.description, amount, note, receipt: SC.receipt });
   toast(v.type === 'in' ? 'Pemasukan berhasil dicatat' : 'Pengeluaran berhasil dicatat', 'ok'); render();
 };
 
@@ -418,8 +443,11 @@ FORMS.cat = async f => { const v = Object.fromEntries(new FormData(f)); await ap
 PAGES.akun = async () => {
   const adm = S.me.role === 'admin';
   view(head('Pengaturan Akun') + `<div class="card"><h2>Ganti ${adm ? 'password' : 'PIN'} — ${esc(S.me.name)}</h2><form class="form" data-form="account"><label>${adm ? 'Password' : 'PIN'} lama<input type="password" name="old" required></label><span></span><label>${adm ? 'Password' : 'PIN'} baru<input type="password" name="new1" required></label><label>Ulangi baru<input type="password" name="new2" required></label><div class="full"><button class="btn pri" type="submit">Simpan</button></div></form></div>` +
-    (adm ? `<div class="card"><h2>Pengaturan umum</h2><label class="row" style="font-weight:500"><input type="checkbox" id="sharedChk" style="width:auto;min-height:0" ${S.shared ? 'checked' : ''} data-act="toggleShared"> Izinkan anggota melihat pengeluaran bersama (semua pengeluaran, hanya baca)</label><p class="mut" style="margin:12px 0 0">Baca nota otomatis (AI): <b>${S.ai ? 'aktif' : 'belum aktif'}</b>${S.ai ? '' : ' — aktifkan lewat menu Keuangan RT → 4 di Google Sheet.'}</p><form class="form" data-form="kasnames" style="margin-top:14px"><label class="full">Nama rekening kas keluarga (pisahkan dengan koma)<input name="kas" value="${esc(S.kasNames)}" maxlength="200" placeholder="mis. Sena Adi Pamungkas"><span class="hint">Dipakai pembaca bukti untuk membedakan uang masuk dan uang keluar pada bukti transfer.</span></label><div class="full"><button class="btn pri" type="submit">Simpan</button></div></form></div><div class="card"><h2>Link untuk anggota</h2><p class="mut" style="margin-top:0">Bagikan link ini. Tanpa nama & PIN, orang lain tidak bisa melihat atau mengubah data.</p><input readonly value="${esc(location.origin + location.pathname)}" onfocus="this.select()"></div>` : ''));
+    (adm ? `<div class="card"><h2>Pengaturan umum</h2><label class="row" style="font-weight:500"><input type="checkbox" id="sharedChk" style="width:auto;min-height:0" ${S.shared ? 'checked' : ''} data-act="toggleShared"> Izinkan anggota melihat pengeluaran bersama (semua pengeluaran, hanya baca)</label><p class="mut" style="margin:12px 0 0">Baca nota otomatis (AI): <b>${S.ai ? 'aktif' : 'belum aktif'}</b>${S.ai ? '' : ' — aktifkan di kartu "Pembacaan Struk Otomatis" di bawah.'}</p><form class="form" data-form="kasnames" style="margin-top:14px"><label class="full">Nama rekening kas keluarga (pisahkan dengan koma)<input name="kas" value="${esc(S.kasNames)}" maxlength="200" placeholder="mis. Sena Adi Pamungkas"><span class="hint">Dipakai pembaca bukti untuk membedakan uang masuk dan uang keluar pada bukti transfer.</span></label><div class="full"><button class="btn pri" type="submit">Simpan</button></div></form></div><div class="card"><h2>Pembacaan Struk Otomatis (AI)</h2><p style="margin-top:0">Status: <b>${S.ai ? 'aktif' : 'belum aktif'}</b>. Layanan: Claude API (Anthropic), model claude-haiku-5-5. Foto dikirim dari server Apps Script ke layanan tersebut; API key hanya tersimpan di server, tidak di website.</p><details style="margin-bottom:12px"><summary class="link">Cara mendapatkan API key dan biayanya</summary><ol style="margin:8px 0 0;padding-left:20px"><li>Buka <b>platform.claude.com</b>, daftar atau masuk.</li><li>Isi saldo kredit (menu Billing). Pembayaran per pemakaian, tidak ada langganan.</li><li>Menu <b>API keys</b> → <b>Create key</b> → salin kunci yang diawali <code>sk-ant-</code>.</li><li>Tempel di kolom di bawah, klik <b>Simpan &amp; Tes</b>.</li></ol><p class="mut" style="margin:8px 0 0">Perkiraan biaya: sekitar US$0,001 atau kurang per struk (tarif Haiku 5.5: US$0,10 per juta token input dan US$0,50 per juta token output), jadi 1.000 struk kira-kira di bawah US$1. Ini perkiraan; cek harga terbaru di platform.claude.com.</p></details><form class="form" data-form="aikey"><label class="full">API key<input type="password" name="key" autocomplete="off" placeholder="sk-ant-…"></label><div class="full row"><button class="btn pri" type="submit">Simpan &amp; Tes</button>${S.ai ? '<button type="button" class="btn" data-act="aiTest">Tes koneksi</button><button type="button" class="btn danger" data-act="aiOff">Matikan</button>' : ''}</div></form></div><div class="card"><h2>Link untuk anggota</h2><p class="mut" style="margin-top:0">Bagikan link ini. Tanpa nama & PIN, orang lain tidak bisa melihat atau mengubah data.</p><input readonly value="${esc(location.origin + location.pathname)}" onfocus="this.select()"></div>` : ''));
 };
+FORMS.aikey = async f => { const key = String(new FormData(f).get('key') || '').trim(); if (!key) throw new Error('Tempel API key terlebih dahulu'); const r = await api('ai_save_key', { key }); S.ai = r.active; toast(r.message, 'ok'); render(); };
+ACT.aiTest = guard(async () => { const r = await api('ai_test'); toast('Koneksi ke layanan AI berhasil (' + r.model + ')', 'ok'); });
+ACT.aiOff = guard(async () => { if (!await confirmBox('Matikan pembacaan struk otomatis? API key akan dihapus dari server.', 'Ya, matikan')) return; const r = await api('ai_save_key', { key: '' }); S.ai = false; toast(r.message, 'ok'); render(); });
 FORMS.kasnames = async f => { const v = String(new FormData(f).get('kas') || '').trim(); await api('setting_save', { kas_names: v }); S.kasNames = v; toast('Nama rekening kas tersimpan', 'ok'); };
 FORMS.account = async f => {
   const v = Object.fromEntries(new FormData(f)); if (v.new1 !== v.new2) throw new Error('Ulangi PIN/password baru dengan sama persis');
@@ -450,7 +478,7 @@ ACT.logout = () => logout(); ACT.menu = () => { const a = $('#app'); if (a) setM
 dlg().addEventListener('close', () => { if (CONF) { const c = CONF; CONF = null; c(false); } });
 document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (!el || !ACT[el.dataset.act]) return; if (el.tagName === 'A') e.preventDefault(); if (el.type !== 'checkbox') ACT[el.dataset.act](el); });
 document.addEventListener('change', e => { const el = e.target; if (el.dataset.scan !== undefined) return scan(el); if (el.dataset.scanpage !== undefined) return fileChosen(el); if (el.dataset.scantype !== undefined) return toggleScanType(); if (el.dataset.act === 'toggleShared') return ACT.toggleShared(el); if (el.dataset.st) { ST[el.dataset.st][el.dataset.k] = ['m', 'y'].includes(el.dataset.k) ? Number(el.value) : el.value; render(); } });
-document.addEventListener('input', e => { const el = e.target; if (el.dataset.money !== undefined) { const d = num(el.value); el.value = d ? nf.format(d) : ''; } });
+document.addEventListener('input', e => { const el = e.target; if (el.dataset.money !== undefined) { const d = num(el.value); el.value = d ? nf.format(d) : ''; } if (el.dataset.kasactual !== undefined) updateKasDiff(); });
 document.addEventListener('submit', async e => {
   const f = e.target, fn = FORMS[f.dataset.form]; if (!fn) return; e.preventDefault();
   const b = f.querySelector('[type=submit]'); b.disabled = true;
